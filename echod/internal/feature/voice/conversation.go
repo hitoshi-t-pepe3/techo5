@@ -19,6 +19,7 @@ import (
 	"github.com/HuskerMinion/techo5/echod/internal/feature/feedback"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/light"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/media"
+	gadget "github.com/HuskerMinion/techo5/echod/internal/feature/muse"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/mute"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/phone"
 	"github.com/HuskerMinion/techo5/echod/internal/feature/recording"
@@ -30,6 +31,7 @@ import (
 	"github.com/HuskerMinion/techo5/echod/internal/lib/agc"
 	"github.com/HuskerMinion/techo5/echod/internal/lib/endpoint"
 	"github.com/HuskerMinion/techo5/echod/internal/lib/safe"
+	speechlib "github.com/HuskerMinion/techo5/echod/internal/lib/speech"
 	"github.com/HuskerMinion/techo5/echod/internal/lib/triggers"
 	"github.com/HuskerMinion/techo5/echod/internal/lib/wake"
 )
@@ -213,12 +215,13 @@ type conversation struct {
 
 	vs *esphome.VoiceSatellite
 
-	// ha and direct are the two backends a turn can run against, and be the one the open turn is
+	// ha, direct and muse are the backends a turn can run against, and be the one the open turn is
 	// running against (backend.go). be is chosen as a turn opens and is only the loop's to change.
 	ha     ha
 	direct *direct
 	// realtime answers a slot chosen for realtime voice (realtime.go).
 	realtime *rtBackend
+	muse     *viaMuse
 	be       backend
 
 	source  *mic.Source
@@ -589,6 +592,7 @@ func newConversation(vs *esphome.VoiceSatellite) *conversation {
 	c.ha = ha{vs: vs, watch: c.startWatch, startWake: c.startWithWake, send: c.sendChannels}
 	c.direct = newDirect(c.postSure)
 	c.realtime = newRealtime(c.postSure)
+	c.muse = newViaMuse(gadget.Get(), museVoice, speakMuse, c.postSure)
 	c.be = c.ha
 
 	vs.OnPipelineEvent = c.pipeline
@@ -1531,7 +1535,10 @@ func (c *conversation) start(n nextTurn) (started bool) {
 			why = FailedNotReady
 		}
 		c.refuses(n, why)
-		c.trouble()
+		// A backend that can say why (Muse, excuse) says it instead of the tone, when it can.
+		if e, ok := c.be.(excuser); !ok || !c.excuse(e.Excuse()) {
+			c.trouble()
+		}
 		return false
 	}
 
@@ -1958,12 +1965,12 @@ func (c *conversation) followsReply(slot int) bool {
 }
 
 // deviceEnds is whether the device hearing the speaker stop ends a turn on be: always where nobody else
-// would (the direct pipeline, and realtime voice, which is told when the speaker has finished), follow-ups
+// would (the direct pipeline, Muse, and realtime voice, which is told when the speaker has finished), follow-ups
 // too, or a follow-up would run to its limit and be dropped as nothing said; for Home Assistant, only
 // after a wake word and with End of speech on the device on.
 func deviceEnds(be backend, followUp bool) bool {
 	switch be.(type) {
-	case *direct, *rtBackend:
+	case *direct, *viaMuse, *rtBackend:
 		return true
 	}
 	return !followUp && !config.Get().Microphone.PipelineEnds
@@ -2472,6 +2479,44 @@ func (c *conversation) activeWords() []string {
 		return *p
 	}
 	return c.vs.ActiveWakeWords
+}
+
+// excusing is set while an excuse is being said, so that asking again does not stack another on it.
+var excusing atomic.Bool
+
+// excuse says why a turn could not start, in the device's own voice, which needs no connection, and
+// reports whether it will: not in quiet hours, where a failure waits for morning as its tone does, and
+// not on an image with no voice of its own. Then the tone is what there is.
+func (c *conversation) excuse(text string) bool {
+	voice := speechlib.Installed()
+	if text == "" || config.Quiet() || !voice.Available() {
+		return false
+	}
+	if !excusing.CompareAndSwap(false, true) {
+		return true
+	}
+	safe.Go("excuse", func() {
+		defer excusing.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var samples []int16
+		err := voice.Speak(ctx, text, func(s []int16) error {
+			samples = append(samples, s...)
+			return nil
+		})
+		if err != nil || len(samples) == 0 {
+			slog.Warn("saying why the turn did not start failed", "err", err)
+			c.trouble()
+			return
+		}
+		claim := c.sound.ClaimSpeech("excuse", func(context.Context, *speaker.Player) error {
+			c.speaker.PlayVoice(samples)
+			c.speaker.PlayVoice(make([]int16, speaker.VoiceRate*media.Tail/1000))
+			return nil
+		})
+		<-claim.Done()
+	})
+	return true
 }
 
 // phraseFor is what Home Assistant expects a turn to report for one of its wake word slots: the
@@ -3081,9 +3126,17 @@ func (c *conversation) pumpAudioChime(ctx context.Context, be backend, slot int,
 	// television's words to act on. There it is logged only, and the follow-up's own limit ends it.
 	// The same when the device has been told to leave it to Home Assistant.
 	//
-	// The direct pipeline and realtime voice have nobody else to decide (deviceEnds).
+	// The direct pipeline, realtime voice and Muse have nobody else to decide (deviceEnds).
 	acts := deviceEnds(be, followUp)
-	ep := endpoint.New(endpointSettings())
+	settings := endpointSettings()
+	if _, isMuse := be.(*viaMuse); isMuse {
+		// Muse is sent the utterance whole and nobody else ends the turn, so the detector waits
+		// longer over a pause (endpoint.Patient), keeping a longer pause the household set.
+		if settings.Quiet < endpoint.Patient.Quiet {
+			settings = endpoint.Patient
+		}
+	}
+	ep := endpoint.New(settings)
 	var sent int
 	var endpointAt float64
 	// A tone that is not held back plays into the stream, and its fade is what the canceller leaves.
@@ -3458,7 +3511,8 @@ func activeWakeWords(models []wake.Model, slots int) []string {
 
 // pageAsked is whether what was heard puts something on the screen that the answer should be left on
 // rather than covered by listening again: the clock asked back ("go home"), a camera, or - where the
-// screen opens the forecast on the words, which it does for Home Assistant's answers - the weather.
+// screen opens the forecast on the words, which it does for Home Assistant's and Muse's answers, since
+// neither puts it up itself - the weather.
 func pageAsked(heard string) bool {
 	lang := config.Get().Screen.Language
 	if triggers.AboutGoingHome(heard, lang) || triggers.AboutCamera(heard, lang) {

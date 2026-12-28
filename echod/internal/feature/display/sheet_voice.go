@@ -3,7 +3,6 @@
 package display
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -13,16 +12,19 @@ import (
 
 	"github.com/HuskerMinion/techo5/echod/internal/config"
 	"github.com/HuskerMinion/techo5/echod/internal/lib/safe"
+	"github.com/HuskerMinion/techo5/echod/internal/lib/speech"
 	"github.com/HuskerMinion/techo5/echod/internal/lib/wyoming"
 )
 
 // The Sound card's Speaking voice row: which voice answers in, where the device asks its own speech
-// server rather than Home Assistant (config.Brain.Direct). Under Home Assistant the voice belongs to
-// the assistant there, and the row says so.
+// server rather than Home Assistant (config.Brain.Direct), or says Muse's answers through a speech
+// endpoint or in its own voice (config.BrainMuse). Under Home Assistant the voice belongs to the
+// assistant there, and the row says so.
 //
-// The list is the speech server's own, asked for in the background: the card is drawn many times a
-// second and cannot wait on the network. Until it arrives, or when the server does not answer, a
-// short list of common Piper voices stands in.
+// For the direct pipeline the list is the speech server's own, asked for in the background: the card
+// is drawn many times a second and cannot wait on the network. Until it arrives, or when the server
+// does not answer, a short list of common Piper voices stands in. For Muse it is the built-in voice
+// and then the endpoint's fixed few (museVoices).
 
 // voicesFresh is how long a list from the server is used before it is asked again.
 const voicesFresh = 10 * time.Minute
@@ -58,7 +60,7 @@ var shownVoices struct {
 // voiceLanguage is the language the voices are asked for: the brain's, en_US style, English when unset.
 // The setup page takes it as free text, so "en-US" means the same as "en_US".
 func voiceLanguage(b config.Brain) string {
-	return strings.ReplaceAll(cmp.Or(b.Language, "en"), "-", "_")
+	return strings.ReplaceAll(cmpOr(b.Language, "en"), "-", "_")
 }
 
 // refreshVoices asks the speech server for its voices, in the background, when the list held is
@@ -153,34 +155,72 @@ func voiceLabel(name string) string {
 	return label
 }
 
+// museVoice is the voice Muse's answers are said in.
+func museVoice(b config.Brain) speech.Voice {
+	return speech.Chosen(b.Muse.Speech.Voice, b.Muse.Speech.Key)
+}
+
+// museVoices is what the picker offers for Muse: the built-in voice first, then the endpoint's. With
+// no speech key only the built-in one can speak, so it is the only one offered: a voice that could
+// be tapped and then not heard would look broken.
+func museVoices(b config.Brain) []speech.Voice {
+	if b.Muse.Speech.Key == "" {
+		return []speech.Voice{speech.BuiltIn}
+	}
+	return speech.Choices()
+}
+
 // voiceRow is the Sound card's Speaking voice row.
 func voiceRow() settingRow {
 	b := config.Get().Brain
-	if !b.Direct() {
-		return settingRow{label: tr("ui_speaking_voice"), sub: tr("ui_home_assistant_settings_voice_assistants"), kind: ctlValue, value: tr("ui_set_there")}
+	switch {
+	case b.Mode == config.BrainMuse:
+		return settingRow{id: "ttsvoice", label: tr("ui_speaking_voice"), sub: "How Muse's answers sound", kind: ctlChoice, value: capitalize(museVoice(b).Label())}
+	case b.Direct():
+		refreshVoices(b)
+		return settingRow{id: "ttsvoice", label: tr("ui_speaking_voice"), sub: tr("ui_how_answers_sound"), kind: ctlChoice, value: voiceLabel(b.Voice)}
 	}
-	refreshVoices(b)
-	return settingRow{id: "ttsvoice", label: tr("ui_speaking_voice"), sub: tr("ui_how_answers_sound"), kind: ctlChoice, value: voiceLabel(b.Voice)}
+	return settingRow{label: tr("ui_speaking_voice"), sub: tr("ui_home_assistant_settings_voice_assistants"), kind: ctlValue, value: tr("ui_set_there")}
 }
 
 func voicePicker() (pickerView, bool) {
 	b := config.Get().Brain
-	if !b.Direct() {
-		return pickerView{}, false
-	}
 	p := pickerView{title: tr("ui_speaking_voice"), cur: -1}
-	for i, name := range pickerVoices(b) {
-		p.opts = append(p.opts, voiceLabel(name))
-		if name == b.Voice {
-			p.cur = i
+	switch {
+	case b.Mode == config.BrainMuse:
+		for i, v := range museVoices(b) {
+			p.opts = append(p.opts, capitalize(v.Label()))
+			if v == museVoice(b) {
+				p.cur = i
+			}
+		}
+	case b.Direct():
+		for i, name := range pickerVoices(b) {
+			p.opts = append(p.opts, voiceLabel(name))
+			if name == b.Voice {
+				p.cur = i
+			}
 		}
 	}
 	return p, len(p.opts) > 0
 }
 
-// chooseVoice saves the i'th voice of the list the picker showed; the first is the server's default.
-// The next answer is spoken in it: the direct pipeline reads the voice afresh for every reply.
+// chooseVoice saves the i'th voice of the list the picker showed; for the direct pipeline the first
+// is the server's default. The next answer is spoken in it: both read the voice afresh for every
+// reply.
 func chooseVoice(i int) {
+	if b := config.Get().Brain; b.Mode == config.BrainMuse {
+		voices := museVoices(b)
+		if i < 0 || i >= len(voices) {
+			return
+		}
+		if err := config.Set().Brain().SetSpeechVoice(string(voices[i])); err != nil {
+			slog.Warn("saving the speaking voice failed", "err", err)
+			return
+		}
+		slog.Info("speaking voice", "voice", voices[i])
+		return
+	}
 	sv := &shownVoices
 	sv.Lock()
 	names := sv.names
@@ -192,5 +232,5 @@ func chooseVoice(i int) {
 		slog.Warn("saving the speaking voice failed", "err", err)
 		return
 	}
-	slog.Info("speaking voice", "voice", cmp.Or(names[i], "server default"))
+	slog.Info("speaking voice", "voice", cmpOr(names[i], "server default"))
 }

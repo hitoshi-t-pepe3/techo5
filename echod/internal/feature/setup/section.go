@@ -49,6 +49,7 @@ var sectionFor = map[string]string{
 	"addon-own-look": "addons", "addon-own-install": "addons", "addon-own-forget": "addons", "addon-own-check": "addons",
 	"library-add": "libraries", "library-edit": "libraries", "library-remove": "libraries", "library-clear": "libraries", "library-limit": "libraries",
 	"sound-play": "sounds", "sound-remove": "sounds",
+	"muse-pair": "brain", "muse-cancel": "brain", "muse-unpair": "brain",
 	"wakeword-remove": "wakewords", "wakeword-remove-stock": "wakewords", "wakeword-restore": "wakewords",
 	"wakeclips-test": "wakeclips", "wakeclips-trust": "wakeclips", "wakeclips-keep": "wakeclips",
 	"ownca-remove":  "ownca",

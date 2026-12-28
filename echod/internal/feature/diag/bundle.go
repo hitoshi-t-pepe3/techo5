@@ -311,6 +311,7 @@ func settingsSummary(c config.Config) string {
 		add("zigbee and thread radio: on, another address let in=%t", c.Zigbee.Address != "")
 	}
 	add("updates: channel=%q", c.Update.Channel)
+	add("voice assistant: mode=%q", c.Brain.Mode)
 	add("deck: set=%t pages=%d obs=%t obs_password=%t", c.Deck.Set(), len(c.Deck.Pages), c.Deck.OBS.Addr != "", c.Deck.OBS.Password != "")
 	return strings.Join(out, "\n")
 }

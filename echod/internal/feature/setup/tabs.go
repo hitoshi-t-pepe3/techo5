@@ -215,6 +215,9 @@ func head(w http.ResponseWriter) {
  .kinds{display:flex;gap:.4rem;flex-wrap:wrap}
  form:has(input[name=kind]:not([value=alarm]):checked) .alarmonly{display:none}
  form:has(select[name=mode] option[value=""]:checked) .directonly{display:none}
+ form:has(select[name=mode] option[value="muse"]:checked) .directonly{display:none}
+ .museonly{display:none}
+ form:has(select[name=mode] option[value="muse"]:checked) .museonly{display:block}
  form:has(input[name=spotify]:not(:checked)) .spotifyonly{display:none}
  form:has(select[name=slideshow] option:not([value=screensaver]):checked) .saveronly{display:none}
  form:has(input[name=stylecycle]:not(:checked)) .cycleonly{display:none}
@@ -271,7 +274,7 @@ var tabFor = map[string]string{
 	"speaker": "sound", "stations": "sound", "music": "sound", "streaming": "sound", "bluetooth": "sound",
 	"sound-play": "sound", "sound-remove": "sound", "sounds": "sound",
 
-	"brain": "voice", "replyplayer": "voice", "realtime": "voice", "listening": "voice",
+	"brain": "voice", "muse-pair": "voice", "muse-cancel": "voice", "muse-unpair": "voice", "replyplayer": "voice", "realtime": "voice", "listening": "voice",
 	"house": "voice", "house-add": "voice", "house-send": "voice", "house-cancel": "voice", "house-decline": "voice", "house-join": "voice", "house-join-stop": "voice",
 	"phonebook": "voice", "wakecall": "voice", "wakeword-remove": "voice", "wakeword-remove-stock": "voice", "wakeword-restore": "voice",
 	"wakewords": "voice", "takes": "voice", "history": "voice", "wakeclips": "voice", "wakeclips-test": "voice", "wakeclips-trust": "voice", "wakeclips-keep": "voice", "scores": "voice",
